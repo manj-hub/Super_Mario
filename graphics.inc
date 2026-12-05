@@ -251,3 +251,252 @@ FillRect:
     pop bp
     ret 10
 
+
+
+
+; Name: DrawSprite
+; Purpose: Renders an N x M bitmap with index 0 transparency, horizontal flip,
+;          and 4-edge clipping (Section 6.2 Module 4)
+; Inputs: [bp+10]=x, [bp+8]=y, [bp+6]=bitmap_addr, [bp+4]=flags
+;         flags: bit 0 = flip horizontally (1=mirror), bits 8..15 = height (0=>16)
+; Outputs: None | Registers Changed: None
+
+DrawSprite:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+
+    mov si, [bp+6]          ; bitmap address
+    mov dx, [bp+8]          ; screen y
+    mov ax, [bp+4]          ; flags
+    mov ch, ah              ; height in CH
+    cmp ch, 0
+    jne near .got_h
+    mov ch, 16
+.got_h:
+
+.row_loop:
+    cmp ch, 0
+    jle near .done
+
+    xor cl, cl              ; col = 0..15
+.col_loop:
+    cmp cl, 16
+    jge near .next_row
+
+    ; Select source pixel (normal or mirrored)
+    xor bx, bx
+    mov bl, cl
+    test word [bp+4], 1
+    jz near .fetch_px
+    mov bl, 15
+    sub bl, cl
+.fetch_px:
+    mov al, [si + bx]
+    cmp al, 0               ; Index 0 is transparent
+    je near .next_col
+
+    mov di, [bp+10]         ; base x
+    xor ah, ah
+    mov al, cl
+    add di, ax              ; x + col
+    cmp di, 0
+    jl near .next_col
+    cmp di, SCREEN_W
+    jge near .next_col
+    cmp dx, 0
+    jl near .next_col
+    cmp dx, PLAY_H
+    jge near .next_col
+
+    xor ah, ah
+    mov al, [si + bx]
+    push di                 ; x
+    push dx                 ; y
+    push ax                 ; colour
+    call PutPixel
+
+.next_col:
+    inc cl
+    jmp .col_loop
+
+.next_row:
+    add si, 16
+    inc dx
+    dec ch
+    jmp .row_loop
+
+.done:
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 8
+
+
+; Name: DrawChar
+; Purpose: Renders an 8x8 BIOS ROM glyph left-to-right (MSB bit 7 = leftmost px)
+; Inputs: [bp+10]=x, [bp+8]=y, [bp+6]=char, [bp+4]=colour
+; Outputs: None | Registers Changed: None
+
+DrawChar:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push es
+
+    mov es, [font_seg]
+    movzx si, byte [bp+6]
+    shl si, 3               ; char * 8 bytes per glyph
+    add si, [font_off]
+
+    mov dx, [bp+8]          ; screen y
+    mov ch, 8               ; 8 rows
+.row:
+    mov al, [es:si]         ; fetch row bitmap
+    mov di, [bp+10]         ; screen x (starts at left edge of glyph)
+    mov cl, 8               ; 8 columns
+.col:
+    shl al, 1               ; shift MSB (bit 7 = leftmost pixel) into CF
+    jnc near .skip_px
+    push ax
+    push di
+    push dx
+    movzx ax, byte [bp+4]
+    push ax
+    call PutPixel
+    pop ax
+.skip_px:
+    inc di                  ; advance x left-to-right (+1)
+    dec cl
+    jnz near .col
+
+    inc si
+    inc dx
+    dec ch
+    jnz near .row
+
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 8
+
+
+; Name: DrawString
+; Purpose: Draws a null-terminated ASCII string onto the off-screen buffer
+; Inputs: [bp+10]=x, [bp+8]=y, [bp+6]=str_addr, [bp+4]=colour
+; Outputs: None | Registers Changed: None
+
+DrawString:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push si
+
+    mov bx, [bp+10]         ; x
+    mov si, [bp+6]          ; string ptr
+.loop:
+    movzx ax, byte [si]
+    cmp al, 0
+    je near .done
+
+    push bx
+    push word [bp+8]
+    push ax
+    push word [bp+4]
+    call DrawChar
+
+    add bx, 8
+    inc si
+    jmp .loop
+
+.done:
+    pop si
+    pop bx
+    pop ax
+    pop bp
+    ret 8
+
+
+; Name: DrawNumber
+; Purpose: Converts a 32-bit unsigned integer into decimal digits using repeated
+;          division by 10, pushing remainders onto the stack and popping in
+;          reverse order (Module 13)
+; Inputs: [bp+14]=x, [bp+12]=y, [bp+10]=val_hi, [bp+8]=val_lo,
+;         [bp+6]=digits, [bp+4]=colour
+; Outputs: None | Registers Changed: None
+
+DrawNumber:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+
+    mov dx, [bp+10]         ; high word
+    mov ax, [bp+8]          ; low word
+    mov cx, [bp+6]          ; total digits to push
+    cmp cx, 0
+    jle near .done
+
+    mov di, cx              ; save count
+    mov bx, 10
+.div_loop:
+    ; 32-bit safe division by 10 (avoids 16-bit quotient overflow when > 65535)
+    push ax
+    mov ax, dx
+    xor dx, dx
+    div bx                  ; AX = high_quot, DX = rem_high
+    mov si, ax              ; save high_quot in SI
+    pop ax                  ; restore low word
+    div bx                  ; DX:AX / 10 -> AX = low_quot, DX = remainder (0..9)
+    add dl, '0'
+    push dx                 ; push ASCII digit onto stack
+    mov dx, si              ; restore high_quot into DX
+    dec cx
+    jnz near .div_loop
+
+    mov cx, di              ; pop in reverse order and draw left-to-right
+    mov bx, [bp+14]         ; current x
+.pop_loop:
+    pop ax                  ; AL = ASCII digit
+    push bx
+    push word [bp+12]
+    push ax
+    push word [bp+4]
+    call DrawChar
+    add bx, 8
+    dec cx
+    jnz near .pop_loop
+
+.done:
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 12
