@@ -315,3 +315,247 @@ UpdateWinSeq:
     pop eax
     ret
 
+
+
+; Name: UpdatePlaying
+; Purpose: Playing state. Runs the frame order of Sec 5.13: Mario physics,
+;          mushroom and enemy movement, collisions, clock and invulnerability,
+;          death and flag handling, camera (timer wait and keys are in
+;          MainLoop / ISRs; draw and flip follow in DoPlaying)
+; Inputs: key_table | Outputs: game variables | Registers Changed: None
+
+UpdatePlaying:
+    cmp byte [key_table + KEY_P], 1
+    jne near .chk_esc
+    mov byte [key_table + KEY_P], 0
+    push ax
+    mov ax, [tick_counter]
+    mov [pause_tick], ax    ; remember when the pause began
+    pop ax
+    mov byte [game_state], STATE_PAUSED
+    ret
+.chk_esc:
+    cmp byte [key_table + KEY_ESC], 1
+    jne near .step_clock
+    mov byte [key_table + KEY_ESC], 0
+    call SaveHighScore
+    mov byte [game_state], STATE_TITLE
+    ret
+
+.step_clock:
+    inc byte [anim_tick]
+
+    ; Frame order (Sec 5.13): timer wait and keys happen in the main loop / ISRs
+    call UpdateMarioPhysics         ; 3. Mario input, movement, tile collision
+    call UpdateMushroom             ; 4. enemies and items
+    call UpdateEnemies
+    call UpdateFireballs
+    call ResolveCollisions          ; 5. blocks, coins, mushroom, enemies
+    call UpdateClockAndInvuln       ; 6. clock and invulnerability
+    call UpdatePopups               ;    score pop-ups
+    call HandleDeathAndFlag         ; 7. death and flag
+    cmp byte [game_state], STATE_PLAYING
+    jne near .ret
+    call UpdateCamera               ; 8. camera (9. draw and 10. flip: main loop)
+.ret:
+    ret
+
+
+; Name: ResolveCollisions
+; Purpose: Frame step 5: applies the block hit recorded by Mario's physics, collects
+;          overlapping coins, mushroom pickup and all enemy collisions
+; Inputs: None | Outputs: None | Registers Changed: None
+
+ResolveCollisions:
+    push ax
+
+    cmp byte [death_req], 0         ; Mario already fell into a pit this frame
+    jne near .done
+
+    cmp byte [bump_req], 0
+    je near .coins
+    mov byte [bump_req], 0
+    movzx ax, byte [bump_tile]
+    push ax                         ; tile code
+    push word [bump_idx]            ; map index
+    call HitBlockFromBelow
+.coins:
+    call CollectCoinsOverlap
+    call CheckMushroomPickup
+    call FireballHits
+    call ResolveEnemyHits
+.done:
+    pop ax
+    ret
+
+
+; Name: UpdateClockAndInvuln
+; Purpose: Frame step 6: one-second level clock from the timer tick counter
+;          (requests Mario's death the moment it reaches 0) and the invulnerability
+;          blink countdown
+; Inputs: None | Outputs: None | Registers Changed: None
+
+UpdateClockAndInvuln:
+    push ax
+
+    ; One-second clock derived from elapsed timer ticks (not frames), so it stays
+    ; correct if a frame is dropped. Several seconds may be caught up at once.
+    mov ax, [tick_counter]
+    sub ax, [clock_last_tick]
+.clock_loop:
+    cmp ax, TICKS_PER_SEC
+    jb near .step_invuln
+    sub ax, TICKS_PER_SEC
+    add word [clock_last_tick], TICKS_PER_SEC
+    cmp word [level_time], 0
+    je near .time_out
+    dec word [level_time]
+    cmp word [level_time], 99       ; "hurry": warning beep when the time drops below 100
+    jne near .no_hurry
+    call SfxHurry
+.no_hurry:
+    cmp word [level_time], 0
+    jne near .clock_loop
+.time_out:                          ; die on the same frame the clock reaches 0 (Sec 5.10)
+    cmp byte [death_req], 0
+    jne near .step_invuln
+    mov byte [death_req], 1         ; normal death jump on timeout
+
+.step_invuln:
+    cmp byte [invuln_timer], 0
+    je near .done
+    mov ax, [invuln_until]
+    sub ax, [tick_counter]          ; remaining real timer ticks
+    jle near .invuln_end
+    cmp ax, 255
+    jbe near .invuln_set
+    mov ax, 255
+.invuln_set:
+    mov [invuln_timer], al
+    jmp .done
+.invuln_end:
+    mov byte [invuln_timer], 0
+.done:
+    pop ax
+    ret
+
+
+; Name: HandleDeathAndFlag
+; Purpose: Frame step 7: turns a pending death request (enemy, timeout, pit) into
+;          the dying state, otherwise starts the win sequence if the flag was touched
+; Inputs: None | Outputs: None | Registers Changed: None
+
+HandleDeathAndFlag:
+    push ax
+
+    cmp byte [death_req], 0
+    je near .chk_flag
+    movzx ax, byte [death_req]
+    dec ax                          ; 0 = normal death jump, 1 = pit death
+    mov byte [death_req], 0
+    mov byte [flag_req], 0
+    push ax
+    call KillMario
+    jmp .done
+.chk_flag:
+    cmp byte [flag_req], 0
+    je near .done
+    mov byte [flag_req], 0
+    call TriggerWin
+.done:
+    pop ax
+    ret
+
+
+
+
+
+
+; SAVED HIGH SCORE (bonus: MARIO.HI via DOS file services)
+
+; Name: LoadHighScore
+; Purpose: Reads the 4-byte high score from MARIO.HI (INT 21h open / read / close).
+;          A missing, short or damaged file means a high score of 0
+; Inputs: None | Outputs: hi_lo, hi_hi | Registers Changed: None
+
+LoadHighScore:
+    push ax
+    push bx
+    push cx
+    push dx
+
+    mov word [hi_lo], 0
+    mov word [hi_hi], 0
+    mov ax, 3D00h           ; open for reading
+    mov dx, hi_name
+    int 21h
+    jc near .done           ; no file yet
+    mov bx, ax
+    mov ah, 3Fh             ; read 4 bytes straight into hi_lo / hi_hi
+    mov cx, 4
+    mov dx, hi_lo
+    int 21h
+    jc near .close_bad
+    cmp ax, 4               ; all 4 bytes read?
+    jne near .close_bad
+    mov ah, 3Eh             ; close
+    int 21h
+    cmp word [hi_hi], 000Fh ; a valid score is at most 999999 = 000F423Fh
+    jbe near .done
+    jmp .bad
+.close_bad:
+    mov ah, 3Eh             ; close, then ignore the damaged file
+    int 21h
+.bad:
+    mov word [hi_lo], 0
+    mov word [hi_hi], 0
+.done:
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+
+; Name: SaveHighScore
+; Purpose: If the current score beats the high score, stores it as the new high
+;          score and writes it to MARIO.HI (INT 21h create / write / close)
+; Inputs: score_lo, score_hi | Outputs: hi_lo, hi_hi, new_hi | Registers Changed: None
+
+SaveHighScore:
+    push ax
+    push bx
+    push cx
+    push dx
+
+    mov ax, [score_hi]
+    cmp ax, [hi_hi]
+    ja near .newhi
+    jb near .done
+    mov ax, [score_lo]
+    cmp ax, [hi_lo]
+    jbe near .done
+.newhi:
+    mov ax, [score_lo]
+    mov [hi_lo], ax
+    mov ax, [score_hi]
+    mov [hi_hi], ax
+    mov byte [new_hi], 1
+    mov ah, 3Ch             ; create / truncate
+    xor cx, cx
+    mov dx, hi_name
+    int 21h
+    jc near .done
+    mov bx, ax
+    mov ah, 40h             ; write 4 bytes
+    mov cx, 4
+    mov dx, hi_lo
+    int 21h
+    mov ah, 3Eh             ; close
+    int 21h
+.done:
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
