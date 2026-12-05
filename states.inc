@@ -207,3 +207,111 @@ UpdateEndScreen:
 .ret:
     ret
 
+
+
+; Name: UpdateDying
+; Purpose: Animates Mario's death jump and collision-free fall (~1.5s), then
+;          decrements lives and transitions to Life-Lost or Game Over (Sec 5.8)
+; Inputs: None | Outputs: None | Registers Changed: None
+
+UpdateDying:
+    push ax
+    push eax
+
+    cmp byte [death_is_pit], 1
+    je near .step_timer
+
+    mov ax, [mario_vy]
+    add ax, GRAVITY
+    cmp ax, MAX_FALL_SPD
+    jle near .set_vy
+    mov ax, MAX_FALL_SPD
+.set_vy:
+    mov [mario_vy], ax
+    movsx eax, ax
+    add [mario_y], eax
+
+.step_timer:
+    dec word [state_timer]
+    cmp word [state_timer], 0
+    jg near .done
+
+    dec byte [lives]
+    cmp byte [lives], 0
+    jg near .to_lifelost
+    call SaveHighScore
+    mov byte [game_state], STATE_GAMEOVER
+    jmp .done
+.to_lifelost:
+    mov word [state_timer], LIFELOST_TICKS
+    mov byte [game_state], STATE_LIFELOST
+
+.done:
+    pop eax
+    pop ax
+    ret
+
+
+; Name: UpdateWinSeq
+; Purpose: Slides Mario down flagpole (~1s), then walks to castle (~1s), then
+;          adds time bonus and opens Level Complete screen (Section 5.11)
+; Inputs: None | Outputs: None | Registers Changed: None
+
+UpdateWinSeq:
+    push eax
+    push bx
+    push dx
+
+    inc byte [anim_tick]
+    cmp byte [win_phase], 0
+    jne near .walk_castle
+
+    ; Phase 0: Slide down flagpole to top of row 9 base block
+    mov ax, [mario_y + 1]
+    mov bx, 128             ; 144 - 16 for Small Mario
+    cmp byte [mario_hp], 2
+    jb near .chk_slide_end
+    mov bx, 112             ; 144 - 32 for Super Mario
+.chk_slide_end:
+    cmp ax, bx
+    jge near .start_walk
+    add dword [mario_y], (4 << 8)   ; pole slide: 4 px/frame (about 1 s)
+    jmp .done
+
+.start_walk:
+    movzx eax, bx
+    shl eax, 8
+    mov [mario_y], eax
+    mov byte [win_phase], 1
+    mov byte [mario_dir], 1
+    mov word [state_timer], WINWALK_TICKS
+    jmp .done
+
+.walk_castle:
+    ; Phase 1: Walk right toward castle for ~1 second
+    add dword [mario_x], 0266h        ; walk to castle: 2.4 px/frame x 30 = 72 px (1 s)
+    call UpdateCamera
+    dec word [state_timer]
+    cmp word [state_timer], 0
+    jg near .done
+
+    ; Calculate and award Time Bonus on transitioning to Level Complete screen
+    mov ax, [score_lo]
+    mov [win_score_lo], ax  ; remember SCORE before the bonus
+    mov ax, [score_hi]
+    mov [win_score_hi], ax
+    mov ax, [level_time]
+    mov bx, 50
+    mul bx
+    mov [win_time_bonus], ax
+    push ax
+    call AddScore
+    call SaveHighScore
+    mov byte [game_state], STATE_WIN
+
+.done:
+    pop dx
+    pop bx
+    pop eax
+    ret
+
