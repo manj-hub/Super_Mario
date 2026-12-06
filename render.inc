@@ -161,3 +161,250 @@ RenderPlaying:
     call DrawHUD
     ret
 
+
+
+; Name: DrawTile
+; Purpose: Renders a single 16x16 map tile with distinct pixel art / patterns
+; Inputs: [bp+10]=screen_x, [bp+8]=screen_y, [bp+6]=tile_code, [bp+4]=row
+; Outputs: None | Registers Changed: None
+
+DrawTile:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+
+    mov ax, [bp+10]         ; screen_x
+    mov bx, [bp+8]          ; screen_y
+    mov cl, [bp+6]          ; tile_code
+
+    cmp cl, T_GROUND
+    je near .ground
+    cmp cl, T_BRICK
+    je near .brick
+    cmp cl, T_Q_COIN
+    je near .qblock
+    cmp cl, T_Q_MUSH
+    je near .qblock
+    cmp cl, T_EMPTY
+    je near .empty
+    cmp cl, T_STAIR
+    je near .stair
+    cmp cl, T_COIN
+    je near .coin
+    cmp cl, T_FLAG
+    je near .flag
+    cmp cl, T_PIPE_TL
+    jl near .done_jmp
+    cmp cl, T_PIPE_BR
+    jle near .pipe
+.done_jmp:
+    jmp .done
+
+.ground:
+    push ax
+    push bx
+    push 16
+    push 16
+    push C_BROWN
+    call FillRect
+    ; Grass line ONLY on top ground row (row 10), not row 11 (Item A.6)
+    cmp word [bp+4], 10
+    jne near .ground_detail
+    push ax
+    push bx
+    push 16
+    push 3
+    push C_GREEN
+    call FillRect
+.ground_detail:
+    push ax
+    mov dx, bx
+    add dx, 8
+    push dx
+    push 14
+    push 2
+    push C_TAN
+    call FillRect
+    jmp .done
+
+.brick:
+    push ax
+    push bx
+    push 16
+    push 16
+    push C_BROWN
+    call FillRect
+    ; Mortar lines
+    push ax
+    push bx
+    push 16
+    push 1
+    push C_TAN
+    call FillRect
+    push ax
+    mov dx, bx
+    add dx, 8
+    push dx
+    push 16
+    push 1
+    push C_TAN
+    call FillRect
+    mov dx, ax
+    add dx, 7
+    push dx
+    push bx
+    push 2
+    push 8
+    push C_TAN
+    call FillRect
+    mov dx, ax
+    add dx, 3
+    push dx
+    mov dx, bx
+    add dx, 8
+    push dx
+    push 2
+    push 8
+    push C_TAN
+    call FillRect
+    jmp .done
+
+.qblock:
+    push ax
+    push bx
+    push 16
+    push 16
+    push C_YELLOW
+    call FillRect
+    push ax
+    push bx
+    push 16
+    push 2
+    push C_BROWN
+    call FillRect
+    push ax
+    mov dx, bx
+    add dx, 14
+    push dx
+    push 16
+    push 2
+    push C_BROWN
+    call FillRect
+    mov dx, ax
+    add dx, 4
+    push dx
+    mov dx, bx
+    add dx, 4
+    push dx
+    push '?'
+    push C_BROWN
+    call DrawChar
+    jmp .done
+
+.empty:
+    push ax
+    push bx
+    push 16
+    push 16
+    push C_GRAY
+    call FillRect
+    mov dx, ax
+    add dx, 2
+    push dx
+    mov dx, bx
+    add dx, 2
+    push dx
+    push 12
+    push 12
+    push C_LGRAY
+    call FillRect
+    jmp .done
+
+.pipe:
+    push ax
+    push bx
+    push 16
+    push 16
+    push C_GREEN
+    call FillRect
+    ; Specular highlight strip
+    mov dx, ax
+    add dx, 3
+    push dx
+    push bx
+    push 4
+    push 16
+    push C_LGREEN
+    call FillRect
+    ; Rim on top pipe tiles
+    cmp cl, T_PIPE_TR
+    jg near .done
+    push ax
+    push bx
+    push 16
+    push 3
+    push C_LGREEN
+    call FillRect
+    jmp .done
+
+.stair:
+    push ax
+    push bx
+    push 16
+    push 16
+    push C_TAN
+    call FillRect
+    push ax
+    push bx
+    push 16
+    push 2
+    push C_WHITE
+    call FillRect
+    mov dx, ax
+    add dx, 14
+    push dx
+    push bx
+    push 2
+    push 16
+    push C_BROWN
+    call FillRect
+    jmp .done
+
+.coin:
+    push ax
+    push bx
+    push spr_coin
+    push 0
+    call DrawSprite
+    jmp .done
+
+.flag:
+    ; Flagpole shaft
+    mov dx, ax
+    add dx, 7
+    push dx
+    push bx
+    push 2
+    push 16
+    push C_LGREEN
+    call FillRect
+    ; Flag banner at top row (row 2)
+    cmp word [bp+4], 2
+    jne near .done
+    push ax
+    push bx
+    push spr_flag
+    push 0
+    call DrawSprite
+
+.done:
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 8
+
