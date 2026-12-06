@@ -615,3 +615,309 @@ TriggerWin:
 
 ; FIREBALLS (bonus: Fire Mario projectiles that defeat enemies)
 
+
+
+
+; Name: UpdateFireballs
+; Purpose: Frame step 4: a new X key press shoots a fireball when Mario is Fire
+;          Mario (at most MAX_FIREBALLS on screen); active fireballs fly forward,
+;          bounce along the ground and vanish at walls, ceilings, pits or when
+;          they leave the screen
+; Inputs: key_table, mario_* | Outputs: fb_* | Registers Changed: None
+
+UpdateFireballs:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    push si
+    push di
+
+    ; --- shoot (edge triggered: holding X fires only once) ---
+    cmp byte [key_table + KEY_X], 1
+    jne near .key_up
+    cmp byte [fire_prev], 0
+    jne near .move
+    mov byte [fire_prev], 1
+    cmp byte [mario_hp], 3
+    jne near .move
+    xor cx, cx
+.find_slot:
+    mov bx, cx
+    cmp byte [fb_active + bx], 0
+    je near .spawn
+    inc cx
+    cmp cx, MAX_FIREBALLS
+    jb near .find_slot
+    jmp .move                       ; both fireballs in flight
+.spawn:
+    mov byte [fb_active + bx], 1
+    mov al, [mario_dir]
+    mov [fb_dir + bx], al
+    mov ax, [mario_x + 1]
+    cmp byte [mario_dir], 0
+    je near .spawn_left
+    add ax, 12
+    jmp .spawn_set
+.spawn_left:
+    sub ax, 12
+.spawn_set:
+    mov di, bx
+    shl di, 1
+    mov [fb_x + di], ax
+    movzx eax, word [mario_y + 1]
+    add eax, 10
+    shl eax, 8
+    shl di, 1
+    mov [fb_y + di], eax
+    shr di, 1
+    mov word [fb_vy + di], 0200h
+    call SfxFire
+    jmp .move
+.key_up:
+    mov byte [fire_prev], 0
+
+.move:
+    xor cx, cx
+.loop:
+    mov bx, cx
+    cmp byte [fb_active + bx], 0
+    je near .next
+    mov si, cx
+    shl si, 1                       ; SI = word index
+    mov di, cx
+    shl di, 2                       ; DI = dword index
+
+    ; horizontal move
+    mov ax, [fb_x + si]
+    cmp byte [fb_dir + bx], 0
+    je near .go_left
+    add ax, FB_SPEED
+    jmp .h_set
+.go_left:
+    sub ax, FB_SPEED
+.h_set:
+    mov [fb_x + si], ax
+
+    ; left / right of the screen -> gone
+    mov dx, [camera_x]
+    sub dx, 16
+    cmp ax, dx
+    jl near .kill
+    add dx, SCREEN_W + 32
+    cmp ax, dx
+    jg near .kill
+
+    ; wall in front of the ball (middle height)
+    mov dx, ax
+    add dx, 11
+    cmp byte [fb_dir + bx], 0
+    jne near .wall_probe
+    sub dx, 8                       ; ball's left edge (x + 3)
+.wall_probe:
+    mov ax, [fb_y + di + 1]
+    add ax, 8
+    push dx
+    push ax
+    call GetTileAtPixel
+    mov si, cx                      ; SI is an output of GetTileAtPixel: rebuild the word index
+    shl si, 1
+    push ax
+    call IsSolidTile
+    cmp al, 1
+    je near .kill
+
+    ; vertical move with gravity
+    mov ax, [fb_vy + si]
+    add ax, FB_GRAV
+    cmp ax, FB_MAXFALL
+    jle near .vy_ok
+    mov ax, FB_MAXFALL
+.vy_ok:
+    mov [fb_vy + si], ax
+    movsx eax, ax
+    add [fb_y + di], eax
+    mov ax, [fb_y + di + 1]
+    cmp ax, PLAY_H
+    jge near .kill
+
+    ; ground below the ball -> bounce; ceiling above -> gone
+    cmp word [fb_vy + si], 0
+    jl near .chk_ceiling
+    mov dx, [fb_x + si]
+    add dx, 8
+    mov ax, [fb_y + di + 1]
+    add ax, 12
+    push dx
+    push ax
+    call GetTileAtPixel
+    mov si, cx                      ; SI is an output of GetTileAtPixel: rebuild the word index
+    shl si, 1
+    mov dl, al                      ; tile code
+    push ax
+    call IsSolidTile
+    cmp al, 1
+    jne near .next
+    cmp dl, T_BRICK                 ; raised blocks: the ball just vanishes
+    jl near .bounce
+    cmp dl, T_EMPTY
+    jle near .kill
+.bounce:
+    mov ax, [fb_y + di + 1]
+    add ax, 12
+    and ax, 0FFF0h
+    sub ax, 12
+    movzx eax, ax
+    shl eax, 8
+    mov [fb_y + di], eax
+    mov word [fb_vy + si], FB_BOUNCE
+    jmp .next
+.chk_ceiling:
+    mov dx, [fb_x + si]
+    add dx, 8
+    mov ax, [fb_y + di + 1]
+    add ax, 4
+    push dx
+    push ax
+    call GetTileAtPixel
+    mov si, cx                      ; SI is an output of GetTileAtPixel: rebuild the word index
+    shl si, 1
+    push ax
+    call IsSolidTile
+    cmp al, 1
+    jne near .next
+.kill:
+    mov bx, cx
+    mov byte [fb_active + bx], 0
+.next:
+    inc cx
+    cmp cx, MAX_FIREBALLS
+    jb near .loop
+
+    pop di
+    pop si
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+
+
+; Name: FireballHits
+; Purpose: Frame step 5: a fireball that touches an enemy defeats it (+100, pop-up,
+;          sound) and disappears
+; Inputs: fb_*, enemies | Outputs: enemies, score | Registers Changed: None
+
+FireballHits:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+
+    xor cx, cx                      ; fireball slot
+.fb_loop:
+    mov bx, cx
+    cmp byte [fb_active + bx], 0
+    je near .fb_next
+    mov si, cx
+    shl si, 1
+    mov di, cx
+    shl di, 2
+    xor dx, dx                      ; enemy byte offset
+.en_loop:
+    mov bx, dx
+    cmp byte [enemies + bx + E_TYPE], 0
+    je near .en_next
+    cmp byte [enemies + bx + E_STATE], 0
+    je near .en_next
+    cmp byte [enemies + bx + E_STATE], 2    ; flat Goomba / resting shell: ignored
+    je near .en_next
+
+    mov ax, [fb_x + si]
+    add ax, 4
+    push ax
+    mov ax, [fb_y + di + 1]
+    add ax, 4
+    push ax
+    push 8
+    push 8
+    push word [enemies + bx + E_XPX]
+    push word [enemies + bx + E_YPX]
+    push 16
+    push 16
+    call CheckRectOverlap
+    cmp al, 1
+    jne near .en_next
+
+    mov byte [enemies + bx + E_TYPE], 0     ; enemy defeated
+    push 100
+    call AddScore
+    push 100
+    push word [enemies + bx + E_XPX]
+    mov ax, [enemies + bx + E_YPX]
+    sub ax, 8
+    push ax
+    call AddPopup
+    call SfxStomp
+    mov bx, cx
+    mov byte [fb_active + bx], 0
+    jmp .fb_next
+.en_next:
+    add dx, ENEMY_SIZE
+    cmp dx, MAX_ENEMIES * ENEMY_SIZE
+    jb near .en_loop
+.fb_next:
+    inc cx
+    cmp cx, MAX_FIREBALLS
+    jb near .fb_loop
+
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+
+; Name: DrawFireballs
+; Purpose: Draws every active fireball
+; Inputs: fb_*, camera_x | Outputs: Frame buffer | Registers Changed: None
+
+DrawFireballs:
+    push ax
+    push bx
+    push cx
+    push si
+    push di
+
+    xor cx, cx
+.loop:
+    mov bx, cx
+    cmp byte [fb_active + bx], 0
+    je near .next
+    mov si, cx
+    shl si, 1
+    mov di, cx
+    shl di, 2
+    mov ax, [fb_x + si]
+    sub ax, [camera_x]
+    mov bx, [fb_y + di + 1]
+    push ax
+    push bx
+    push spr_fireball
+    push 0
+    call DrawSprite
+.next:
+    inc cx
+    cmp cx, MAX_FIREBALLS
+    jb near .loop
+
+    pop di
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
