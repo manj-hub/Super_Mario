@@ -249,3 +249,303 @@ AddScore:
     pop bp
     ret 2
 
+
+
+; Name: UpdateMushroom
+; Purpose: Frame step 4 (items): moves the mushroom (8.8 speed, 24.8 position),
+;          bounces it off walls, applies gravity and snaps it to the floor
+; Inputs: None | Outputs: None | Registers Changed: None
+
+UpdateMushroom:
+    push eax
+    push bx
+    push cx
+    push dx
+
+    cmp byte [mush_active], 1
+    jne near .ret
+    cmp byte [mush_type], 1         ; the fire flower does not move
+    je near .ret
+
+    ; Horizontal move
+    movsx eax, word [mush_vx]
+    add [mush_x], eax
+
+    ; Despawn if >32px left of camera
+    mov ax, [mush_x + 1]
+    mov bx, [camera_x]
+    sub bx, 32
+    cmp ax, bx
+    jge near .chk_wall
+    mov byte [mush_active], 0
+    jmp .ret
+
+.chk_wall:
+    ; Check leading wall edge at mid-height (y+8)
+    mov ax, [mush_x + 1]
+    cmp word [mush_vx], 0
+    jle near .wall_l
+    add ax, 15
+    jmp .test_wall
+.wall_l:
+    inc ax
+.test_wall:
+    mov bx, [mush_y + 1]
+    add bx, 8
+    push ax
+    push bx
+    call GetTileAtPixel
+    push ax
+    call IsSolidTile
+    cmp al, 1
+    jne near .fall
+    neg word [mush_vx]
+
+.fall:
+    ; Gravity / floor check
+    add dword [mush_y], ENEMY_FALL  ; 2 px/frame fall
+    mov bx, [mush_y + 1]
+    cmp bx, PLAY_H
+    jl near .chk_floor
+    mov byte [mush_active], 0       ; Fell into pit -> remove
+    jmp .ret
+
+.chk_floor:
+    mov ax, [mush_x + 1]
+    add ax, 8
+    add bx, 16
+    push ax
+    push bx
+    call GetTileAtPixel
+    mov dl, al              ; remember tile code (raised tile or grid tile)
+    push ax
+    call IsSolidTile
+    cmp al, 1
+    jne near .ret
+    mov bx, [mush_y + 1]
+    add bx, 16              ; feet
+    cmp dl, T_BRICK
+    jl near .m_grid
+    cmp dl, T_EMPTY
+    jg near .m_grid
+    mov cx, FLOAT_DY
+    cmp bx, ZONE_Y
+    jge near .m_dy
+    mov cx, FLOAT_DY_UP
+.m_dy:
+    add bx, cx
+    and bx, 0FFF0h
+    sub bx, cx
+    jmp .m_set
+.m_grid:
+    and bx, 0FFF0h
+.m_set:
+    sub bx, 16
+    movzx eax, bx
+    shl eax, 8
+    mov [mush_y], eax
+.ret:
+    pop dx
+    pop cx
+    pop bx
+    pop eax
+    ret
+
+
+; Name: CheckMushroomPickup
+; Purpose: Frame step 5 (items): Mario touches the mushroom -> +1000 and grow
+; Inputs: None | Outputs: None | Registers Changed: None
+
+CheckMushroomPickup:
+    push ax
+    push cx
+
+    cmp byte [mush_active], 1
+    jne near .ret
+
+    mov cx, 16
+    cmp byte [mario_hp], 2
+    jb near .do_ov
+    mov cx, 32
+.do_ov:
+    push word [mario_x + 1]
+    push word [mario_y + 1]
+    push 14
+    push cx
+    push word [mush_x + 1]
+    push word [mush_y + 1]
+    push 16
+    push 16
+    call CheckRectOverlap
+    cmp al, 1
+    jne near .ret
+
+    mov byte [mush_active], 0
+    push 1000
+    call AddScore
+    push 1000
+    call PopupMario
+    call SfxPower
+    cmp byte [mush_type], 1
+    je near .flower
+    cmp byte [mario_hp], 1          ; mushroom: only small Mario grows
+    jne near .ret
+    mov byte [mario_hp], 2
+    sub dword [mario_y], (16 << 8)
+    jmp .ret
+.flower:
+    cmp byte [mario_hp], 1
+    jne near .to_fire
+    mov byte [mario_hp], 2          ; small Mario: the flower makes him Super
+    sub dword [mario_y], (16 << 8)
+    jmp .ret
+.to_fire:
+    mov byte [mario_hp], 3          ; Super Mario becomes Fire Mario
+.ret:
+    pop cx
+    pop ax
+    ret
+
+
+
+
+
+
+; SCORE POP-UPS (bonus: floating points above the action)
+
+; Name: AddPopup
+; Purpose: Starts a rising score pop-up (uses a free slot, else replaces slot 0)
+; Inputs: [bp+8] = points, [bp+6] = world x, [bp+4] = screen y
+; Outputs: None | Registers Changed: None
+
+AddPopup:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+
+    xor bx, bx
+.find:
+    cmp byte [pop_timer + bx], 0
+    je near .use
+    inc bx
+    cmp bx, MAX_POPUPS
+    jb near .find
+    xor bx, bx              ; all busy: replace the first one
+.use:
+    mov byte [pop_timer + bx], POPUP_TICKS
+    shl bx, 1
+    mov ax, [bp+8]
+    mov [pop_val + bx], ax
+    mov ax, [bp+6]
+    mov [pop_x + bx], ax
+    mov ax, [bp+4]
+    mov [pop_y + bx], ax
+
+    pop bx
+    pop ax
+    pop bp
+    ret 6
+
+
+; Name: PopupMario
+; Purpose: Score pop-up above Mario's head
+; Inputs: [bp+4] = points | Outputs: None | Registers Changed: None
+
+PopupMario:
+    push bp
+    mov bp, sp
+    push ax
+
+    push word [bp+4]
+    push word [mario_x + 1]
+    mov ax, [mario_y + 1]
+    sub ax, 10
+    push ax
+    call AddPopup
+
+    pop ax
+    pop bp
+    ret 2
+
+
+; Name: UpdatePopups
+; Purpose: Ages the score pop-ups: they float up one pixel every second frame
+;          and vanish after POPUP_TICKS frames
+; Inputs: None | Outputs: None | Registers Changed: None
+
+UpdatePopups:
+    push ax
+    push bx
+
+    xor bx, bx
+.loop:
+    cmp byte [pop_timer + bx], 0
+    je near .next
+    dec byte [pop_timer + bx]
+    mov al, [pop_timer + bx]
+    test al, 1
+    jnz near .next
+    shl bx, 1
+    dec word [pop_y + bx]
+    shr bx, 1
+.next:
+    inc bx
+    cmp bx, MAX_POPUPS
+    jb near .loop
+
+    pop bx
+    pop ax
+    ret
+
+
+; Name: DrawPopups
+; Purpose: Draws every active score pop-up as a white number above the action
+; Inputs: None | Outputs: Frame buffer | Registers Changed: None
+
+DrawPopups:
+    push ax
+    push bx
+    push cx
+    push dx
+
+    xor cx, cx                      ; slot
+.loop:
+    mov bx, cx
+    cmp byte [pop_timer + bx], 0
+    je near .next
+    shl bx, 1
+    mov ax, [pop_x + bx]
+    sub ax, [camera_x]
+    cmp ax, -32
+    jl near .next
+    cmp ax, SCREEN_W
+    jge near .next
+    mov dx, [pop_y + bx]
+    cmp dx, 16                      ; keep below the HUD strip
+    jl near .next
+    push ax                         ; x
+    push dx                         ; y
+    push 0
+    push word [pop_val + bx]
+    mov ax, 2                       ; digits: 2, 3 or 4
+    cmp word [pop_val + bx], 100
+    jb near .have_digits
+    mov ax, 3
+    cmp word [pop_val + bx], 1000
+    jb near .have_digits
+    mov ax, 4
+.have_digits:
+    push ax
+    push C_WHITE
+    call DrawNumber
+.next:
+    inc cx
+    cmp cx, MAX_POPUPS
+    jb near .loop
+
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
