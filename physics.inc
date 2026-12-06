@@ -327,3 +327,60 @@ UpdateMarioPhysics:
     pop ax
     ret
 
+
+
+; Name: CheckHorizPoint
+; Purpose: Helper for horizontal collision at a specific (x, y) test point
+; Inputs: [bp+6]=px, [bp+4]=py | Outputs: None | Registers Changed: None
+
+CheckHorizPoint:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push si
+    push eax
+
+    push word [bp+6]
+    push word [bp+4]
+    call GetTileAtPixel
+    cmp al, T_COIN
+    je near .done           ; coins are collected in step 5 (CollectCoinsOverlap)
+.chk_flag:
+    cmp al, T_FLAG
+    jne near .chk_solid
+    mov byte [flag_req], 1  ; flag pole touched: handled in step 7
+    jmp .done
+.chk_solid:
+    push ax
+    call IsSolidTile
+    cmp al, 1
+    jne near .done
+
+    ; Push Mario out of the wall: snap his leading edge flush against the tile
+    ; (at high speed, undoing the whole step would leave a visible gap)
+    movsx eax, word [mario_vx]
+    cmp eax, 0
+    je near .wall_stop
+    jl near .snap_left
+    movzx eax, word [bp+6]
+    and eax, 0FFF0h
+    sub eax, 14             ; right edge (x+13) just left of the tile
+    jmp .snap_store
+.snap_left:
+    movzx eax, word [bp+6]
+    and eax, 0FFF0h
+    add eax, 14             ; left edge (x+2) just right of the tile
+.snap_store:
+    shl eax, 8
+    mov [mario_x], eax
+.wall_stop:
+    mov word [mario_vx], 0
+
+.done:
+    pop eax
+    pop si
+    pop bx
+    pop ax
+    pop bp
+    ret 4
