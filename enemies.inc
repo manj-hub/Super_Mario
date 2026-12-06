@@ -95,3 +95,294 @@ DecideStompOrHurt:
     pop bp
     ret 2
 
+
+
+; Name: UpdateEnemies
+; Purpose: Frame step 4 (enemies): activates, moves and drops every enemy record -
+;          horizontal move, wall turn, gravity, floor snap, Koopa ledge turn,
+;          flat-Goomba timer, despawn (>32px left of the camera or in a pit)
+; Inputs: None | Outputs: None | Registers Changed: None
+
+UpdateEnemies:
+    push eax
+    push bx
+    push cx
+    push dx
+    push di
+
+    xor di, di
+    mov cx, MAX_ENEMIES
+.loop:
+    push cx
+    cmp byte [enemies + di + E_TYPE], 0
+    je near .next
+
+    ; Despawn if >32px left of camera (Section 5.3 & 5.5)
+    mov bx, [enemies + di + E_XPX]
+    mov ax, [camera_x]
+    sub ax, 32
+    cmp bx, ax
+    jge near .chk_activate
+    mov byte [enemies + di + E_TYPE], 0
+    jmp .next
+
+.chk_activate:
+    mov ax, [camera_x]
+    add ax, SCREEN_W + 16
+    cmp bx, ax
+    jg near .next
+    cmp byte [enemies + di + E_STATE], 0
+    jne near .active
+    mov byte [enemies + di + E_STATE], 1
+
+.active:
+    cmp byte [enemies + di + E_STATE], 2
+    je near .stationary_state
+
+    ; Horizontal move: speed (8.8) comes from the record's speed field
+    movsx eax, word [enemies + di + E_SPD]
+    cmp byte [enemies + di + E_DIR], 0
+    jne near .move_r
+    neg eax
+.move_r:
+    add [enemies + di + E_X], eax
+
+    ; Check solid wall at leading edge (mid-height)
+    mov ax, [enemies + di + E_XPX]
+    cmp byte [enemies + di + E_DIR], 0
+    je near .wall_l
+    add ax, 15
+    jmp .do_wall
+.wall_l:
+    inc ax
+.do_wall:
+    mov bx, [enemies + di + E_YPX]
+    add bx, 8
+    push ax
+    push bx
+    call GetTileAtPixel
+    push ax
+    call IsSolidTile
+    cmp al, 1
+    jne near .gravity_step
+    xor byte [enemies + di + E_DIR], 1
+
+.gravity_step:
+    add dword [enemies + di + E_Y], ENEMY_FALL
+    mov bx, [enemies + di + E_YPX]
+    cmp bx, PLAY_H
+    jl near .chk_ground
+    mov byte [enemies + di + E_TYPE], 0     ; fell into a pit -> remove
+    jmp .next
+
+.chk_ground:
+    mov ax, [enemies + di + E_XPX]
+    add ax, 8
+    add bx, 16
+    push ax
+    push bx
+    call GetTileAtPixel
+    push ax
+    call IsSolidTile
+    cmp al, 1
+    jne near .next
+
+    ; Snap enemy to floor
+    movzx eax, word [enemies + di + E_YPX]
+    and eax, 0FFF0h
+    shl eax, 8
+    mov [enemies + di + E_Y], eax
+
+    ; Walking Koopa turns around at platform ledges (Section 5.5)
+    cmp byte [enemies + di + E_TYPE], 2
+    jne near .next
+    cmp byte [enemies + di + E_STATE], 1
+    jne near .next
+
+    mov ax, [enemies + di + E_XPX]
+    cmp byte [enemies + di + E_DIR], 0
+    je near .ledge_l
+    add ax, 15
+    jmp .test_ledge
+.ledge_l:
+    inc ax
+.test_ledge:
+    mov bx, [enemies + di + E_YPX]
+    add bx, 17              ; 1px below feet at leading edge
+    push ax
+    push bx
+    call GetTileAtPixel
+    push ax
+    call IsSolidTile
+    cmp al, 1
+    je near .next
+    xor byte [enemies + di + E_DIR], 1
+    jmp .next
+
+.stationary_state:
+    cmp byte [enemies + di + E_TYPE], 1     ; flat Goomba disappears after FLAT_TICKS
+    jne near .next
+    dec byte [enemies + di + E_TMR]
+    jnz near .next
+    mov byte [enemies + di + E_TYPE], 0
+
+.next:
+    add di, ENEMY_SIZE
+    pop cx
+    dec cx
+    jnz near .loop
+
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    pop eax
+    ret
+
+
+; Name: ResolveEnemyHits
+; Purpose: Frame step 5 (enemies): enemy-vs-enemy turnarounds / shell kills, then
+;          Mario vs enemy: stationary-shell kick, stomp (bounce, points, flatten
+;          or shell) and damage (shrink or death request) (Sec 5.5, 5.6)
+; Inputs: None | Outputs: None | Registers Changed: None
+
+ResolveEnemyHits:
+    push ax
+    push bx
+    push cx
+    push dx
+    push di
+
+    xor di, di
+    mov cx, MAX_ENEMIES
+.loop:
+    push cx
+    cmp byte [death_req], 0         ; Mario is already dying this frame
+    jne near .next
+    cmp byte [enemies + di + E_TYPE], 0
+    je near .next
+    cmp byte [enemies + di + E_STATE], 0
+    je near .next
+    cmp byte [enemies + di + E_TYPE], 1     ; flattened Goomba never collides
+    jne near .chk_enemy_pair
+    cmp byte [enemies + di + E_STATE], 2
+    je near .next
+
+.chk_enemy_pair:
+    cmp byte [enemies + di + E_STATE], 2    ; stationary shell: no enemy-enemy turn
+    je near .chk_mario_hit
+    push di
+    call CheckEnemyCollisions
+
+.chk_mario_hit:
+    ; Grace timer for freshly stomped/kicked shell
+    cmp byte [enemies + di + E_TMR], 0
+    je near .test_overlap
+    cmp byte [enemies + di + E_TYPE], 2
+    jne near .test_overlap
+    dec byte [enemies + di + E_TMR]
+    jmp .next
+
+.test_overlap:
+    mov dx, 16
+    cmp byte [mario_hp], 2
+    jb near .ov_call
+    mov dx, 32
+.ov_call:
+    push word [mario_x + 1]
+    push word [mario_y + 1]
+    push 14
+    push dx
+    push word [enemies + di + E_XPX]
+    push word [enemies + di + E_YPX]
+    push 16
+    push 16
+    call CheckRectOverlap
+    cmp al, 1
+    jne near .next
+
+    ; Stationary shell kick (Section 5.6: kick away from Mario based on position)
+    cmp byte [enemies + di + E_TYPE], 2
+    jne near .stomp_or_hurt
+    cmp byte [enemies + di + E_STATE], 2
+    jne near .stomp_or_hurt
+
+    mov byte [enemies + di + E_STATE], 3
+    mov word [enemies + di + E_SPD], SHELL_SPD  ; sliding shell speed
+    mov byte [enemies + di + E_TMR], KICK_GRACE
+    mov ax, [mario_x + 1]
+    mov bx, [enemies + di + E_XPX]
+    mov byte [enemies + di + E_DIR], 1  ; Kick right if Mario is left of shell
+    cmp ax, bx
+    jle near .award_kick
+    mov byte [enemies + di + E_DIR], 0  ; Kick left if Mario is right of shell
+.award_kick:
+    push 400
+    call AddScore
+    push 400
+    push word [enemies + di + E_XPX]
+    mov ax, [enemies + di + E_YPX]
+    sub ax, 8
+    push ax
+    call AddPopup
+    call SfxStomp
+    jmp .next
+
+.stomp_or_hurt:
+    push word [enemies + di + E_YPX]
+    call DecideStompOrHurt
+    cmp al, 1
+    jne near .hurt_mario
+
+    ; Stomp success: normal bounce, higher while Space is held (Sec 5.6)
+    mov word [mario_vy], STOMP_BOUNCE
+    cmp byte [key_table + KEY_SPACE], 1
+    jne near .bounce_done
+    mov word [mario_vy], STOMP_BOUNCE_HI
+.bounce_done:
+    call SfxStomp
+    call AwardStompPoints
+    cmp byte [enemies + di + E_TYPE], 1
+    jne near .stomp_koopa
+    mov byte [enemies + di + E_STATE], 2    ; Flattened Goomba
+    mov byte [enemies + di + E_TMR], FLAT_TICKS
+    jmp .next
+.stomp_koopa:
+    mov byte [enemies + di + E_STATE], 2    ; Stationary shell
+    mov byte [enemies + di + E_TMR], KICK_GRACE
+    jmp .next
+
+.hurt_mario:
+    cmp byte [invuln_timer], 0
+    jg near .next
+    cmp byte [mario_hp], 2
+    jb near .die_now
+    mov byte [mario_hp], 1
+    call SfxHurt
+    add dword [mario_y], (16 << 8)
+    mov byte [invuln_timer], INVULN_TICKS
+    push ax
+    mov ax, [tick_counter]  ; blink for exactly 2 real seconds (timer based)
+    add ax, INVULN_TICKS
+    mov [invuln_until], ax
+    pop ax
+    jmp .next
+.die_now:
+    mov byte [death_req], 1 ; enemy death: handled in step 7 (upward jump animation)
+    pop cx
+    jmp .done
+
+.next:
+    add di, ENEMY_SIZE
+    pop cx
+    dec cx
+    jnz near .loop
+
+.done:
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
