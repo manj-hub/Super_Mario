@@ -696,3 +696,183 @@ DrawMario:
 .ret:
     ret
 
+
+
+
+; Name: DrawHUD
+; Purpose: Renders top 16px HUD bar with SCORE (6d), COINS (x+2d), WORLD 1-1,
+;          TIME (3d), LIVES (x+1d), and health hearts (Section 5.14)
+; Inputs: None | Outputs: None | Registers Changed: None
+
+DrawHUD:
+    push ax
+    push bx
+
+    push 0
+    push 0
+    push 320
+    push 16
+    push C_BLACK
+    call FillRect
+
+    ; Labels (row 0..7) with the values underneath (row 8..15) inside the 16 px strip
+    push 4
+    push 0
+    push str_h_score
+    push C_LGRAY
+    call DrawString
+    push 4
+    push 8
+    push word [score_hi]
+    push word [score_lo]
+    push 6
+    push C_WHITE
+    call DrawNumber
+
+    push 64
+    push 0
+    push str_h_coins
+    push C_YELLOW
+    call DrawString
+    push 64
+    push 8
+    push str_lives_x        ; "x" + 2 digits
+    push C_YELLOW
+    call DrawString
+    push 72
+    push 8
+    push 0
+    movzx ax, byte [coins]
+    push ax
+    push 2
+    push C_WHITE
+    call DrawNumber
+
+    push 112
+    push 0
+    push str_h_world
+    push C_LGRAY
+    call DrawString
+    push 112
+    push 8
+    push str_h_world_val
+    push C_WHITE
+    call DrawString
+
+    mov ax, C_YELLOW                ; TIME label / value
+    mov bx, C_WHITE
+    cmp word [level_time], 100      ; "hurry": below 100 the time blinks red
+    jae near .time_cols
+    test byte [anim_tick], 8
+    jz near .time_cols
+    mov ax, C_LRED
+    mov bx, C_LRED
+.time_cols:
+    push 168
+    push 0
+    push str_h_time
+    push ax
+    call DrawString
+    push 168
+    push 8
+    push 0
+    push word [level_time]
+    push 3
+    push bx
+    call DrawNumber
+
+    push 216
+    push 0
+    push str_h_lives
+    push C_LRED
+    call DrawString
+    push 216
+    push 8
+    push str_lives_x
+    push C_LRED
+    call DrawString
+    push 224
+    push 8
+    push 0
+    movzx ax, byte [lives]
+    push ax
+    push 1
+    push C_WHITE
+    call DrawNumber
+
+    ; HEALTH: two heart icons (filled / empty)
+    push 264
+    push 0
+    push str_h_health
+    push C_LRED
+    call DrawString
+    push 264
+    push 8
+    push 1                  ; first heart is always filled
+    call DrawHeart
+    xor ax, ax
+    cmp byte [mario_hp], 2
+    jb near .h2
+    mov ax, 1
+.h2:
+    push 276
+    push 8
+    push ax
+    call DrawHeart
+
+    pop bx
+    pop ax
+    ret
+
+
+; Name: DrawHeart
+; Purpose: Draws an 8x8 heart icon (filled or outline) from a bit-mask table
+; Inputs: [bp+8]=x, [bp+6]=y, [bp+4]=1 filled / 0 empty
+; Outputs: None | Registers Changed: None
+
+DrawHeart:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+
+    mov si, heart_full
+    cmp word [bp+4], 0
+    jne near .rows
+    mov si, heart_empty
+.rows:
+    xor dx, dx              ; row 0..7
+.row_loop:
+    mov ah, [si]            ; bit mask of this row (bit 7 = leftmost pixel)
+    inc si
+    xor bx, bx              ; column 0..7
+.col_loop:
+    test ah, 80h
+    jz near .skip
+    mov cx, [bp+8]
+    add cx, bx
+    push cx
+    mov cx, [bp+6]
+    add cx, dx
+    push cx
+    push C_RED
+    call PutPixel
+.skip:
+    shl ah, 1
+    inc bx
+    cmp bx, 8
+    jl near .col_loop
+    inc dx
+    cmp dx, 8
+    jl near .row_loop
+
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 6
