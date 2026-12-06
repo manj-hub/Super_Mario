@@ -203,3 +203,101 @@ RenderWin:
     pop ax
     ret
 
+
+
+; Name: RenderGameOver
+; Purpose: Draws the Game Over screen with the final score
+; Inputs: score | Outputs: Frame buffer | Registers Changed: None
+
+RenderGameOver:
+    push ax
+    push C_BLACK
+    call ClearBuffer
+
+    push 40
+    push 30
+    push 240
+    push 136
+    push C_RED
+    call FillRect
+
+    push 124
+    push 44
+    push str_game_over
+    push C_YELLOW
+    call DrawString
+
+    push 68
+    push 72
+    push str_lbl_fscore
+    push C_WHITE
+    call DrawString
+    push 196
+    push 72
+    push word [score_hi]
+    push word [score_lo]
+    push 6
+    push C_YELLOW
+    call DrawNumber
+
+    push 68
+    push 92
+    push str_lbl_coins
+    push C_WHITE
+    call DrawString
+    push 196
+    push 92
+    push 0
+    movzx ax, byte [coins]
+    push ax
+    push 2
+    push C_YELLOW
+    call DrawNumber
+
+    push 68
+    push 112
+    push str_lbl_time
+    push C_WHITE
+    call DrawString
+    push 196
+    push 112
+    push 0
+    push word [level_time]
+    push 3
+    push C_YELLOW
+    call DrawNumber
+
+    push 68
+    push 126
+    push str_hi
+    push C_YELLOW
+    call DrawString
+    push 196
+    push 126
+    push word [hi_hi]
+    push word [hi_lo]
+    push 6
+    push C_YELLOW
+    call DrawNumber
+
+    cmp byte [new_hi], 1
+    jne near .no_newhi
+    push 100
+    push 136
+    push str_newhi
+    push C_YELLOW
+    call DrawString
+.no_newhi:
+    mov ax, str_press_ent
+    cmp byte [level_num], 1
+    jne near .have_prompt
+    mov ax, str_press_next      ; level 1 done: Enter continues with level 2
+.have_prompt:
+    push 88
+    push 148
+    push ax
+    push C_WHITE
+    call DrawString
+
+    pop ax
+    ret
