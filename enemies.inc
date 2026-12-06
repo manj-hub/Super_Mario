@@ -386,3 +386,232 @@ ResolveEnemyHits:
     pop ax
     ret
 
+
+
+
+; Name: CheckEnemyCollisions
+; Purpose: Handles enemy-vs-enemy turnarounds and sliding shell kills (+500 pts)
+; Inputs: [bp+4] = byte offset of the current enemy record (pushed by the caller)
+; Outputs: None | Registers Changed: None
+
+CheckEnemyCollisions:
+    push bp
+    mov bp, sp
+    push eax
+    push edx
+    push bx
+    push cx
+    push si
+    push di
+
+    mov di, [bp+4]          ; current enemy
+    xor si, si
+    mov cx, MAX_ENEMIES
+.loop:
+    cmp si, di
+    je near .next
+    cmp byte [enemies + si + E_TYPE], 0
+    je near .next
+    cmp byte [enemies + si + E_STATE], 0
+    je near .next
+    ; Ignore already-flattened Goomba
+    cmp byte [enemies + si + E_TYPE], 1
+    jne near .check_ov
+    cmp byte [enemies + si + E_STATE], 2
+    je near .next
+
+.check_ov:
+    push word [enemies + di + E_XPX]
+    push word [enemies + di + E_YPX]
+    push 16
+    push 16
+    push word [enemies + si + E_XPX]
+    push word [enemies + si + E_YPX]
+    push 16
+    push 16
+    call CheckRectOverlap
+    cmp al, 1
+    jne near .next
+
+    ; If current enemy (DI) is a sliding shell, defeat other enemy (SI) +500 pts
+    cmp byte [enemies + di + E_STATE], 3
+    jne near .turn_both
+    mov byte [enemies + si + E_TYPE], 0
+    push 500
+    call AddScore
+    push 500
+    push word [enemies + si + E_XPX]
+    mov ax, [enemies + si + E_YPX]
+    sub ax, 8
+    push ax
+    call AddPopup
+    call SfxStomp
+    jmp .next
+
+.turn_both:
+    ; Only reverse if SI > DI so a pair turns once per frame
+    cmp si, di
+    jb near .next
+    cmp byte [enemies + si + E_STATE], 3
+    je near .next
+    ; The enemy on the LEFT walks left and the one on the RIGHT walks right, then
+    ; both are pushed apart by the overlap (flipping both blindly made enemies
+    ; walking the same way swap directions every frame and "wave" in place).
+    mov eax, [enemies + di + E_X]
+    mov edx, [enemies + si + E_X]
+    cmp eax, edx
+    jg near .di_right
+    mov byte [enemies + di + E_DIR], 0  ; DI is on the left -> goes left
+    mov byte [enemies + si + E_DIR], 1  ; SI is on the right -> goes right
+    sub edx, eax                        ; distance (24.8)
+    mov eax, 1000h                      ; 16 px
+    sub eax, edx                        ; overlap
+    jle near .next
+    shr eax, 1
+    add eax, 80h                        ; half each + 0.5 px margin
+    sub [enemies + di + E_X], eax
+    add [enemies + si + E_X], eax
+    jmp .next
+.di_right:
+    mov byte [enemies + di + E_DIR], 1  ; DI is on the right -> goes right
+    mov byte [enemies + si + E_DIR], 0  ; SI is on the left -> goes left
+    sub eax, edx
+    mov edx, 1000h
+    sub edx, eax
+    jle near .next
+    shr edx, 1
+    add edx, 80h
+    add [enemies + di + E_X], edx
+    sub [enemies + si + E_X], edx
+
+.next:
+    add si, ENEMY_SIZE
+    dec cx
+    jnz near .loop
+
+    pop di
+    pop si
+    pop cx
+    pop bx
+    pop edx
+    pop eax
+    pop bp
+    ret 2
+
+
+; Name: AwardStompPoints
+; Purpose: Awards escalating stomp chain points or 1-UP on 11th+ stomp
+; Inputs: None | Outputs: None | Registers Changed: None
+
+AwardStompPoints:
+    push ax
+    push bx
+    xor bx, bx
+    mov bl, [stomp_chain]
+    cmp bl, 10
+    jl near .lookup
+    cmp byte [lives], 99
+    jge near .inc_chain
+    inc byte [lives]
+    jmp .inc_chain
+.lookup:
+    shl bx, 1
+    mov ax, [stomp_table + bx]
+    push ax
+    call AddScore
+    push word [stomp_table + bx]    ; pop-up with the points above the stomped enemy
+    push word [enemies + di + E_XPX]
+    mov ax, [enemies + di + E_YPX]
+    sub ax, 8
+    push ax
+    call AddPopup
+.inc_chain:
+    inc byte [stomp_chain]
+    pop bx
+    pop ax
+    ret
+
+
+; Name: KillMario
+; Purpose: Initiates STATE_DYING animation (48px leap unless pit death)
+; Inputs: [bp+4] = is_pit (1 = pit fall, 0 = enemy/timeout)
+; Outputs: None | Registers Changed: None
+
+KillMario:
+    push bp
+    mov bp, sp
+    push ax
+
+    call SfxDeath
+    mov al, [bp+4]
+    mov [death_is_pit], al
+    mov word [mario_vx], 0
+    mov word [mario_vy], 0
+    cmp al, 1
+    je near .set_timer
+    mov word [mario_vy], DEATH_JUMP_VEL
+.set_timer:
+     mov word [state_timer], DEATH_TICKS ; ~1.5 seconds
+    mov byte [game_state], STATE_DYING
+
+    pop ax
+    pop bp
+    ret 2
+
+
+; Name: TriggerWin
+; Purpose: Computes flagpole height bonus (rows 2-3=5000, 4=2000, 5=800,
+;          6-7=400, 8+=100) and starts STATE_WIN_SEQ (Sections 5.11, 5.12)
+; Inputs: None | Outputs: None | Registers Changed: None
+
+TriggerWin:
+    push ax
+    push bx
+
+    mov bx, [mario_y + 1]
+    add bx, 15              ; feet row = (y_top + height - 1) / 16
+    cmp byte [mario_hp], 2
+    jb near .feet_row
+    add bx, 16              ; Super Mario is 32 px tall
+.feet_row:
+    shr bx, 4
+    mov ax, 5000
+    cmp bx, 3
+    jle near .award_flag
+    mov ax, 2000
+    cmp bx, 4
+    je near .award_flag
+    mov ax, 800
+    cmp bx, 5
+    je near .award_flag
+    mov ax, 400
+    cmp bx, 7
+    jle near .award_flag
+    mov ax, 100
+
+.award_flag:
+    mov [win_flag_bonus], ax
+    push ax
+    call AddScore
+    push word [win_flag_bonus]
+    call PopupMario
+    call SfxWin
+
+    ; Snap Mario onto flagpole column (col 56 = x 896)
+    mov dword [mario_x], (896 << 8)
+    mov word [mario_vx], 0
+    mov word [mario_vy], 0
+    mov byte [win_phase], 0
+    mov byte [game_state], STATE_WIN_SEQ
+
+    pop bx
+    pop ax
+    ret
+
+
+
+
+
+
+; FIREBALLS (bonus: Fire Mario projectiles that defeat enemies)
+
